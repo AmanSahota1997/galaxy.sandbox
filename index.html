@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>galaxy sandbox</title>
+<meta name="claude:search" content="galaxy sandbox is a dot gravity simulation where every dot attracts every other dot. Switch between 2D and 3D, adjust sliders, and click or tap to disturb the dots. Dark particle toy with small coloured points.">
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+  :root { color-scheme: dark; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  html { height: 100%; background: #090b10; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100%; overflow: hidden; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; display: flex; flex-direction: column;
+    background: #090b10; color: #e9edf5; font: 14px/1.4 'Share Tech Mono', ui-monospace, monospace;
+  }
+  main { flex: 1; min-height: 0; position: relative; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+  h1 { position: absolute; top: 14px; left: 18px; margin: 0; font-size: 18px; font-weight: 400; letter-spacing: .08em; pointer-events: none; }
+  aside {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto auto;
+    gap: 18px; align-items: end; padding: 14px 18px 18px;
+    background: #10141c; border-top: 1px solid #252b36;
+  }
+  label { display: grid; gap: 4px; color: #b8c1cf; font-size: 12px; }
+  input[type=range] {
+    --c: 110 116 128; --p: 0%;
+    appearance: none; -webkit-appearance: none; width: 100%; height: 30px; margin: 0; background: none; cursor: pointer;
+  }
+  input::-webkit-slider-runnable-track {
+    height: 3px; border-radius: 2px;
+    background: linear-gradient(90deg, rgb(var(--c) / .45) var(--p), rgb(var(--c) / .18) var(--p));
+  }
+  input::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 11px; height: 11px; margin-top: -4px;
+    border: 0; border-radius: 50%; background: rgb(var(--c));
+  }
+  input::-moz-range-track { height: 3px; border-radius: 2px; background: rgb(var(--c) / .18); }
+  input::-moz-range-progress { height: 3px; border-radius: 2px; background: rgb(var(--c) / .45); }
+  input::-moz-range-thumb { width: 11px; height: 11px; border: 0; border-radius: 50%; background: rgb(var(--c)); }
+  button {
+    border: 1px solid #394354; background: #1a2230; color: #eef3fb;
+    border-radius: 8px; padding: 6px 14px; font: inherit; cursor: pointer; touch-action: manipulation;
+  }
+  button:hover { background: #263247; }
+  .toggle { display: flex; justify-self: end; }
+  .toggle button:first-child { border-radius: 8px 0 0 8px; }
+  .toggle button:last-child { border-radius: 0 8px 8px 0; border-left: 0; }
+  .toggle button[aria-pressed=true] { background: #e9edf5; color: #090b10; }
+  @media (max-width: 760px) {
+    aside { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; }
+    #reset { justify-self: start; }
+  }
+  @media (pointer: coarse) {
+    input[type=range] { height: 36px; touch-action: none; }
+    input::-webkit-slider-thumb { width: 15px; height: 15px; margin-top: -6px; }
+    input::-moz-range-thumb { width: 15px; height: 15px; }
+    button { min-height: 40px; }
+  }
+  @media (max-height: 500px) {
+    aside { grid-template-columns: repeat(4, minmax(0, 1fr)) auto auto; gap: 12px; padding: 6px 14px 8px; }
+    label { gap: 0; font-size: 11px; }
+    button { padding: 4px 10px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <canvas id="field"></canvas>
+  <h1>galaxy sandbox</h1>
+</main>
+<aside>
+  <label>number of points<input id="count" type="range" min="50" max="1500" step="50" value="500"></label>
+  <label>gravity strength<input id="gravity" type="range" min="0" max="1" step="0.001" value="0"></label>
+  <label>gravity gradient<input id="gradient" type="range" min="0" max="6" step="0.1" value="0" title="higher: pull fades faster with distance"></label>
+  <label>max speed<input id="speed" type="range" min="0.2" max="12" step="0.1" value="6"></label>
+  <button id="reset">reset field</button>
+  <div class="toggle" role="group" aria-label="view">
+    <button id="mode2d" aria-pressed="true">2d</button><button id="mode3d" aria-pressed="false">3d</button>
+  </div>
+</aside>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const canvas = $('field');
+  const value = name => Number($(name).value);
+
+  const SOFTENING = 18, GRAVITY_SCALE = 18, FULL_RANGE = 30;
+  const RADIUS = 1.15, PASSES = 6, NEAR = 12, MOMENTUM = 1;
+  const GRAVITY_3D = 5;       // Extra pull in 3D, where dots are more spread out.
+  const CUBE = 800;           // Side of the 3D wrapping cube.
+  const FOV = 32;             // Lower means less perspective.
+  const MAX = Number($('count').max);
+
+  const STOPS = [[0, 110, 116, 128], [5, 255, 138, 122], [20, 132, 176, 255], [75, 255, 255, 255]];
+  const MANY = 75;
+  function blend(stops, v) {
+    const k = stops.findIndex((s, n) => n > 0 && v <= s[0]);
+    const lo = stops[k - 1], hi = stops[k], t = (v - lo[0]) / (hi[0] - lo[0]);
+    return [1, 2, 3].map(c => Math.round(lo[c] + (hi[c] - lo[c]) * t));
+  }
+  const PALETTE = Array.from({ length: MANY * 4 + 1 }, (_, i) => blend(STOPS, i / 4).map(c => c / 255));
+
+  // Sliders run grey, red, blue, white as they are turned up.
+  const SLIDER = STOPS.map((s, i) => [i / 3, s[1], s[2], s[3]]);
+  function paint(el) {
+    const f = (el.value - el.min) / (el.max - el.min);
+    el.style.setProperty('--c', blend(SLIDER, f).join(' '));
+    el.style.setProperty('--p', f * 100 + '%');
+  }
+
+  // Each mode keeps its own dots. Only the active one is simulated and drawn.
+  const worlds = { flat: { points: [] }, deep: { points: [] } };
+  let is3d = false, world = worlds.flat;
+  let width = 0, height = 0, dpr = 1, yaw = 0.6, pitch = 0.35, zoom = 1;
+  const ax = new Float64Array(MAX), ay = new Float64Array(MAX), az = new Float64Array(MAX);
+
+  // Rendering
+  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+  const scene = new THREE.Scene();
+  const flatCamera = new THREE.OrthographicCamera(-1, 1, -1, 1, -1, 1);
+  const deepCamera = new THREE.PerspectiveCamera(FOV, 1, 1, 20000);
+  const box = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(CUBE, CUBE, CUBE)),
+    new THREE.LineBasicMaterial({ color: 0x252b36 }));
+  const geometry = new THREE.BufferGeometry();
+  const positions = new THREE.BufferAttribute(new Float32Array(MAX * 3), 3).setUsage(THREE.DynamicDrawUsage);
+  const colors = new THREE.BufferAttribute(new Float32Array(MAX * 3), 3).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('position', positions);
+  geometry.setAttribute('color', colors);
+  const material = new THREE.ShaderMaterial({
+    uniforms: { scale: { value: 1 }, viewDist: { value: 1 }, deep: { value: 0 } },
+    vertexColors: true, transparent: true,
+    vertexShader: `
+      uniform float scale, viewDist, deep;
+      varying vec3 vColor;
+      varying float vSize, vFade;
+      void main() {
+        vColor = color;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        vSize = deep > 0.5 ? max(2.0, scale / -mv.z) : scale;
+        vFade = deep > 0.5 ? clamp(1.0 - (-mv.z - viewDist) / 900.0, 0.4, 1.0) : 1.0;
+        gl_PointSize = vSize + 2.0;
+      }`,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vSize, vFade;
+      void main() {
+        float d = length(gl_PointCoord - 0.5) * (vSize + 2.0);
+        float alpha = clamp(vSize * 0.5 - d + 0.5, 0.0, 1.0) * vFade;
+        if (alpha < 0.05) discard;
+        gl_FragColor = vec4(vColor, alpha);
+      }`
+  });
+  const cloud = new THREE.Points(geometry, material);
+  cloud.frustumCulled = false;
+  scene.add(box, cloud);
+
+  function placeCamera() {
+    const t = Math.tan(FOV * Math.PI / 360), half = CUBE / 2;
+    const dist = (half + half * 1.15 / t / Math.min(1, deepCamera.aspect)) * zoom;
+    deepCamera.position.set(
+      Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)
+    ).multiplyScalar(dist);
+    deepCamera.lookAt(0, 0, 0);
+    material.uniforms.viewDist.value = dist;
+    material.uniforms.scale.value = RADIUS * height * dpr / t;
+  }
+
+  function seed() {
+    const points = world.points;
+    points.length = 0;
+    world.w = is3d ? CUBE : width;
+    world.h = is3d ? CUBE : height;
+    world.d = is3d ? CUBE : 1;
+    const spread = Math.min(world.w, world.h) * 0.39;
+    for (let i = 0; i < value('count'); i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const u = is3d ? Math.random() * 2 - 1 : 0;     // height on the sphere
+      const flat = Math.sqrt(1 - u * u);
+      const c = Math.cos(angle), s = Math.sin(angle);
+      const r = (is3d ? Math.cbrt(Math.random()) : Math.sqrt(Math.random())) * spread;
+      const speed = (0.35 + Math.random() * 0.55) * (Math.random() < 0.5 ? -1 : 1);
+      const noise = (Math.random() - 0.5) * 0.18;
+      // Unit direction from the centre, and the sideways direction around it.
+      const n = is3d ? [flat * c, u, flat * s] : [c, s, 0];
+      const t = is3d ? [-s, 0, c] : [-s, c, 0];
+      points.push({
+        x: n[0] * r, y: n[1] * r, z: n[2] * r, near: 0, shade: 0,
+        vx: t[0] * speed + n[0] * noise,
+        vy: t[1] * speed + n[1] * noise,
+        vz: t[2] * speed + n[2] * noise
+      });
+    }
+  }
+
+  // Opposite edges (or faces) of the world are joined.
+  const wrap = (d, s) => d > s / 2 ? d - s : d < -s / 2 ? d + s : d;
+
+  // Push touching dots apart, using a hashed grid to find neighbours.
+  const BUCKETS = 8192;
+  const head = new Int32Array(BUCKETS), next = new Int32Array(MAX);
+  const hash = (x, y, z) =>
+    (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & (BUCKETS - 1);
+
+  function separate() {
+    const { points, w, h, d: depth } = world;
+    const size = RADIUS * 2;
+    const nx_ = Math.max(3, Math.floor(w / size)), ny_ = Math.max(3, Math.floor(h / size));
+    const nz_ = is3d ? Math.floor(depth / size) : 1;
+    const cell = (v, s, n) => Math.max(0, Math.min(n - 1, Math.floor((v / s + 0.5) * n)));
+    head.fill(-1);
+    for (let i = 0; i < points.length; i++) {
+      const a = points[i];
+      const cx = cell(a.x, w, nx_), cy = cell(a.y, h, ny_), cz = is3d ? cell(a.z, depth, nz_) : 0;
+      for (let k = 0; k < (is3d ? 27 : 9); k++) {
+        const x = (cx + k % 3 - 1 + nx_) % nx_;
+        const y = (cy + (k / 3 | 0) % 3 - 1 + ny_) % ny_;
+        const z = is3d ? (cz + (k / 9 | 0) - 1 + nz_) % nz_ : 0;
+        for (let j = head[hash(x, y, z)]; j >= 0; j = next[j]) {
+          const b = points[j];
+          const dx = wrap(b.x - a.x, w), dy = wrap(b.y - a.y, h), dz = wrap(b.z - a.z, depth);
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= size * size) continue;
+          const d = Math.sqrt(d2);
+          const nx = d ? dx / d : 1, ny = d ? dy / d : 0, nz = d ? dz / d : 0;
+          const push = (size - d) / 2;
+          a.x -= nx * push; a.y -= ny * push; a.z -= nz * push;
+          b.x += nx * push; b.y += ny * push; b.z += nz * push;
+          const closing = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz;
+          if (closing < 0) {
+            const half = closing / 2;
+            a.vx += nx * half; a.vy += ny * half; a.vz += nz * half;
+            b.vx -= nx * half; b.vy -= ny * half; b.vz -= nz * half;
+          }
+        }
+      }
+      const own = hash(cx, cy, cz);
+      next[i] = head[own];
+      head[own] = i;
+    }
+    for (const p of points) {
+      p.x = wrap(p.x, w); p.y = wrap(p.y, h); p.z = wrap(p.z, depth);
+    }
+  }
+
+  function animate() {
+    const { points, w, h, d: depth } = world;
+    const n = points.length;
+    const gravity = value('gravity') * GRAVITY_SCALE * (is3d ? GRAVITY_3D : 1);
+    const maxSpeed = value('speed'), gradient = value('gradient');
+    const range2 = FULL_RANGE * FULL_RANGE;
+
+    for (const p of points) p.near = 0;
+    ax.fill(0); ay.fill(0); az.fill(0);
+
+    // Pairwise gravity: each pair pulls both dots equally.
+    for (let i = 0; i < n; i++) {
+      const a = points[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = points[j];
+        const dx = wrap(b.x - a.x, w), dy = wrap(b.y - a.y, h), dz = wrap(b.z - a.z, depth);
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < NEAR * NEAR) { a.near++; b.near++; }
+        const r2 = d2 + SOFTENING * SOFTENING;
+        const fade = r2 > range2 ? Math.pow(range2 / r2, gradient / 2) : 1;
+        const force = gravity * fade / (r2 * Math.sqrt(r2));
+        ax[i] += dx * force; ay[i] += dy * force; az[i] += dz * force;
+        ax[j] -= dx * force; ay[j] -= dy * force; az[j] -= dz * force;
+      }
+    }
+
+    for (let i = 0; i < n; i++) {
+      const p = points[i];
+      p.vx = (p.vx + ax[i]) * MOMENTUM;
+      p.vy = (p.vy + ay[i]) * MOMENTUM;
+      p.vz = (p.vz + az[i]) * MOMENTUM;
+      const speed = Math.hypot(p.vx, p.vy, p.vz);
+      if (speed > maxSpeed) {
+        const k = maxSpeed / speed;
+        p.vx *= k; p.vy *= k; p.vz *= k;
+      }
+      p.x = wrap(p.x + p.vx, w);
+      p.y = wrap(p.y + p.vy, h);
+      p.z = wrap(p.z + p.vz, depth);
+    }
+
+    for (let pass = 0; pass < PASSES; pass++) separate();
+
+    for (let i = 0; i < n; i++) {
+      const p = points[i];
+      p.shade += (Math.min(p.near, MANY) - p.shade) * 0.15;
+      const c = PALETTE[Math.round(p.shade * 4)];
+      positions.setXYZ(i, p.x, p.y, p.z);
+      colors.setXYZ(i, c[0], c[1], c[2]);
+    }
+    positions.needsUpdate = colors.needsUpdate = true;
+    geometry.setDrawRange(0, n);
+    renderer.render(scene, is3d ? deepCamera : flatCamera);
+    requestAnimationFrame(animate);
+  }
+
+  // Click: push dots away from the pointer (2D) or the line of sight (3D).
+  const raycaster = new THREE.Raycaster(), v = new THREE.Vector3();
+  function disrupt(event) {
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    const radius = is3d ? CUBE * 0.2 : Math.min(width, height) * 0.3;
+    if (is3d) raycaster.setFromCamera({ x: x / width * 2 - 1, y: 1 - y / height * 2 }, deepCamera);
+    for (const p of world.points) {
+      if (is3d) {
+        const ray = raycaster.ray;
+        v.set(p.x, p.y, p.z).sub(ray.origin);
+        v.addScaledVector(ray.direction, -v.dot(ray.direction));
+      } else {
+        v.set(wrap(p.x - (x - width / 2), width), wrap(p.y - (y - height / 2), height), 0);
+      }
+      const d = v.length() || 1;
+      if (d < radius) {
+        const kick = (1 - d / radius) * 3.2;
+        p.vx += v.x / d * kick;
+        p.vy += v.y / d * kick;
+        p.vz += v.z / d * kick;
+      }
+    }
+  }
+
+  // Apply the current mode's view, reseeding only if the dot count has changed.
+  function show() {
+    world = is3d ? worlds.deep : worlds.flat;
+    const stale = world.points.length !== value('count');
+    if (stale) seed();
+    else if (!is3d) { world.w = width; world.h = height; }
+    box.visible = is3d;
+    material.depthTest = is3d;
+    material.uniforms.deep.value = is3d ? 1 : 0;
+    if (is3d) placeCamera();
+    else material.uniforms.scale.value = RADIUS * 2 * dpr;
+    $('mode2d').setAttribute('aria-pressed', !is3d);
+    $('mode3d').setAttribute('aria-pressed', is3d);
+    canvas.title = is3d ? 'drag to orbit, scroll or pinch to zoom, click to disturb' : 'click to disturb';
+  }
+
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = rect.width;
+    height = rect.height;
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(width, height, false);
+    Object.assign(flatCamera, { left: -width / 2, right: width / 2, top: -height / 2, bottom: height / 2 });
+    flatCamera.updateProjectionMatrix();
+    deepCamera.aspect = width / height;
+    deepCamera.updateProjectionMatrix();
+    show();
+  }
+
+  // 3D: one pointer orbits (or clicks), two pointers pinch to zoom.
+  const pointers = new Map();
+  let travel = 0;
+  const gap = () => {
+    const [a, b] = [...pointers.values()];
+    return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  };
+  const setZoom = z => { zoom = Math.max(0.3, Math.min(2.5, z)); placeCamera(); };
+
+  canvas.addEventListener('pointerdown', e => {
+    if (!is3d) return disrupt(e);
+    travel = pointers.size ? Infinity : 0;
+    pointers.set(e.pointerId, e);
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', e => {
+    const last = pointers.get(e.pointerId);
+    if (!last) return;
+    const dx = e.clientX - last.clientX, dy = e.clientY - last.clientY;
+    const before = pointers.size === 2 ? gap() : 0;
+    pointers.set(e.pointerId, e);
+    travel += Math.hypot(dx, dy);
+    if (pointers.size === 2) setZoom(zoom * before / (gap() || 1));
+    else if (pointers.size === 1) {
+      yaw -= dx * 0.006;
+      pitch = Math.max(-1.5, Math.min(1.5, pitch + dy * 0.006));
+      placeCamera();
+    }
+  });
+  canvas.addEventListener('pointerup', e => {
+    if (pointers.delete(e.pointerId) && !pointers.size && travel < 6) disrupt(e);
+  });
+  canvas.addEventListener('pointercancel', e => pointers.delete(e.pointerId));
+  canvas.addEventListener('wheel', e => {
+    if (!is3d) return;
+    e.preventDefault();
+    setZoom(zoom * Math.exp(e.deltaY * 0.001));
+  }, { passive: false });
+
+  for (const el of document.querySelectorAll('input[type=range]')) {
+    paint(el);
+    el.addEventListener('input', () => {
+      paint(el);
+      if (el.id === 'count') seed();
+    });
+  }
+  $('reset').addEventListener('click', seed);
+  for (const [id, deep] of [['mode2d', false], ['mode3d', true]]) {
+    $(id).addEventListener('click', () => { is3d = deep; pointers.clear(); show(); });
+  }
+  window.addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>
