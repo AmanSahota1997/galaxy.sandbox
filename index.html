@@ -108,12 +108,12 @@
   // Complex mode, indexed by state: 0 matter, 1 star, 2 black hole.
   const SIZES = [RADIUS, RADIUS, 3.2];
   const MATTER_PER_STAR = 3;
-  const CORE_SHARE = 0.04;      // N1: stars that fuse, as a share of the starting dot count.
-  const HALO_SHARE = 0.12;
+  const CORE_SHARE = 0.02;      // N1: stars that fuse, as a share of the starting dot count.
+  const HALO_SHARE = 0.05;
   const REACH_2D = 2;           // 2D: how much looser the star distances are.
   const REACH_3D = 3;           // 3D: how much looser the star distances are.
-  const HALO_SHARE_3D = 0.1;    // 3D: fewer surrounding stars needed.      // N2: further stars that must surround them.
-  const EAT_EVERY = 20;         // Seconds between a black hole's meals.
+  const HALO_SHARE_3D = 0.05;    // 3D: fewer surrounding stars needed.      // N2: further stars that must surround them.
+  const EAT_EVERY = 10;         // Seconds between a black hole's meals.
   const EAT_RANGE = 30;         // How near (px) a dot must be to be eaten.
   const HOLE_SPACING = 120;     // No new black hole this close (px) to another.
   const STAR_LIFE = 40;         // Seconds every star lasts...
@@ -122,7 +122,8 @@
   const GROUP_MS = 700;        // Formations this close together share one message.
   const SURROUND = 60;          // Radius (px) counted as surrounding.
   const TIGHT = [7, 20];        // How close (px) counts as tightly together.
-  const HOLD = [5, 15];         // Seconds required: matter, then stars.
+  const HOLD = [5, 15];
+  const HOLD_STARS_3D = 5;      // 3D: seconds stars must stay together.         // Seconds required: matter, then stars.
   const HOLE_RING = [1, 0.6, 0.1];
   const CUBE = 800;           // Side of the 3D wrapping cube.
   const FOV = 32;             // Lower means less perspective.
@@ -408,7 +409,7 @@
         (a.halo - extra >= Math.round(world.count * (is3d ? HALO_SHARE_3D : HALO_SHARE)) &&
           !points.some(b => b.type === 2 && distance(a, b) < HOLE_SPACING)));
       a.timer = ready ? a.timer + dt : Math.max(0, a.timer - 2 * dt);
-      if (!ready || a.timer < HOLD[a.type]) continue;
+      if (!ready || a.timer < (is3d && a.type === 1 ? HOLD_STARS_3D : HOLD[a.type])) continue;
       const off = b => [wrap(b.x - a.x, w), wrap(b.y - a.y, h), wrap(b.z - a.z, depth)];
       mates.sort((b, c) => distance(a, b) - distance(a, c));
       let mass = a.mass, x = 0, y = 0, z = 0;
