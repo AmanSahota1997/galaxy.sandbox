@@ -16,9 +16,20 @@
   }
   main { flex: 1; min-height: 0; position: relative; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+  main { overflow: hidden; }
+  #tally { position: absolute; top: 14px; right: 18px; text-align: right; white-space: pre; color: #b8c1cf; pointer-events: none; }
+  .pop { position: absolute; transform: translate(-50%, -100%); white-space: nowrap; pointer-events: none; font-size: 13px; color: #e9edf5; animation: rise .7s ease-out forwards; }
+  .pop.hole { color: #ff991a; }
+  @keyframes rise { 0%, 40% { opacity: .5; } 100% { opacity: 0; } }
+  .pop.loss { color: #ff8a7a; }
+  .nova { position: absolute; width: 16px; height: 16px; margin: -8px; border-radius: 50%; pointer-events: none; background: radial-gradient(circle, rgb(255 190 140 / .45), transparent 70%); animation: nova .9s ease-out forwards; }
+  .pop.hole { z-index: 2; animation-duration: 3s; }
+  .pop.loss { font-size: 11px; animation-name: fade-loss; }
+  @keyframes fade-loss { 0%, 40% { opacity: .4; } 100% { opacity: 0; } }
+  @keyframes nova { from { transform: scale(.4); opacity: .8; } to { transform: scale(1.2); opacity: 0; } }
   h1 { position: absolute; top: 14px; left: 18px; margin: 0; font-size: 18px; font-weight: 400; letter-spacing: .08em; pointer-events: none; }
   aside {
-    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto auto;
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto auto auto;
     gap: 18px; align-items: end; padding: 14px 18px 18px;
     background: #10141c; border-top: 1px solid #252b36;
   }
@@ -50,6 +61,7 @@
   @media (max-width: 760px) {
     aside { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; }
     #reset { justify-self: start; }
+    .view { grid-column: 2; }
   }
   @media (pointer: coarse) {
     input[type=range] { height: 36px; touch-action: none; }
@@ -58,7 +70,7 @@
     button { min-height: 40px; }
   }
   @media (max-height: 500px) {
-    aside { grid-template-columns: repeat(4, minmax(0, 1fr)) auto auto; gap: 12px; padding: 6px 14px 8px; }
+    aside { grid-template-columns: repeat(4, minmax(0, 1fr)) auto auto auto; gap: 12px; padding: 6px 14px 8px; }
     label { gap: 0; font-size: 11px; }
     button { padding: 4px 10px; }
   }
@@ -68,6 +80,7 @@
 <main>
   <canvas id="field"></canvas>
   <h1>galaxy sandbox</h1>
+  <div id="tally" hidden></div>
 </main>
 <aside>
   <label>number of points<input id="count" type="range" min="50" max="1500" step="50" value="500"></label>
@@ -75,7 +88,10 @@
   <label>gravity gradient<input id="gradient" type="range" min="0" max="6" step="0.1" value="0" title="higher: pull fades faster with distance"></label>
   <label>max speed<input id="speed" type="range" min="0.2" max="12" step="0.1" value="6"></label>
   <button id="reset">reset field</button>
-  <div class="toggle" role="group" aria-label="view">
+  <div class="toggle" role="group" aria-label="mode">
+    <button id="simple" aria-pressed="true">simple</button><button id="complex" aria-pressed="false">complex</button>
+  </div>
+  <div class="toggle view" role="group" aria-label="view">
     <button id="mode2d" aria-pressed="true">2d</button><button id="mode3d" aria-pressed="false">3d</button>
   </div>
 </aside>
@@ -87,8 +103,27 @@
   const value = name => Number($(name).value);
 
   const SOFTENING = 18, GRAVITY_SCALE = 18, FULL_RANGE = 30;
-  const RADIUS = 1.15, PASSES = 6, NEAR = 12, MOMENTUM = 1;
+  const RADIUS = 1.6, PASSES = 6, NEAR = 12, MOMENTUM = 1;
   const GRAVITY_3D = 5;       // Extra pull in 3D, where dots are more spread out.
+  // Complex mode, indexed by state: 0 matter, 1 star, 2 black hole.
+  const SIZES = [RADIUS, RADIUS, 3.2];
+  const MATTER_PER_STAR = 3;
+  const CORE_SHARE = 0.04;      // N1: stars that fuse, as a share of the starting dot count.
+  const HALO_SHARE = 0.12;
+  const REACH_2D = 2;           // 2D: how much looser the star distances are.
+  const REACH_3D = 3;           // 3D: how much looser the star distances are.
+  const HALO_SHARE_3D = 0.1;    // 3D: fewer surrounding stars needed.      // N2: further stars that must surround them.
+  const EAT_EVERY = 20;         // Seconds between a black hole's meals.
+  const EAT_RANGE = 30;         // How near (px) a dot must be to be eaten.
+  const HOLE_SPACING = 120;     // No new black hole this close (px) to another.
+  const STAR_LIFE = 40;         // Seconds every star lasts...
+  const STAR_EXTRA = 120;       // ...plus up to this many more, at random.
+  const CELL = 70;             // Messages sit on an invisible grid of this size (px).
+  const GROUP_MS = 700;        // Formations this close together share one message.
+  const SURROUND = 60;          // Radius (px) counted as surrounding.
+  const TIGHT = [7, 20];        // How close (px) counts as tightly together.
+  const HOLD = [5, 15];         // Seconds required: matter, then stars.
+  const HOLE_RING = [1, 0.6, 0.1];
   const CUBE = 800;           // Side of the 3D wrapping cube.
   const FOV = 32;             // Lower means less perspective.
   const MAX = Number($('count').max);
@@ -111,7 +146,9 @@
   }
 
   // Each mode keeps its own dots. Only the active one is simulated and drawn.
-  const worlds = { flat: { points: [] }, deep: { points: [] } };
+  const worlds = {};
+  for (const k of ['flat', 'deep', 'flatComplex', 'deepComplex']) worlds[k] = { points: [] };
+  let isComplex = false, last = performance.now();
   let is3d = false, world = worlds.flat;
   let width = 0, height = 0, dpr = 1, yaw = 0.6, pitch = 0.35, zoom = 1;
   const ax = new Float64Array(MAX), ay = new Float64Array(MAX), az = new Float64Array(MAX);
@@ -129,29 +166,35 @@
   const colors = new THREE.BufferAttribute(new Float32Array(MAX * 3), 3).setUsage(THREE.DynamicDrawUsage);
   geometry.setAttribute('position', positions);
   geometry.setAttribute('color', colors);
+  const dots = new THREE.BufferAttribute(new Float32Array(MAX * 2), 2).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('info', dots);
   const material = new THREE.ShaderMaterial({
     uniforms: { scale: { value: 1 }, viewDist: { value: 1 }, deep: { value: 0 } },
     vertexColors: true, transparent: true,
     vertexShader: `
       uniform float scale, viewDist, deep;
+      attribute vec2 info;
       varying vec3 vColor;
-      varying float vSize, vFade;
+      varying float vSize, vFade, vHole;
       void main() {
         vColor = color;
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mv;
-        vSize = deep > 0.5 ? max(2.0, scale / -mv.z) : scale;
+        vHole = info.y;
+        vSize = deep > 0.5 ? max(2.0, scale * info.x / -mv.z) : scale * info.x;
         vFade = deep > 0.5 ? clamp(1.0 - (-mv.z - viewDist) / 900.0, 0.4, 1.0) : 1.0;
         gl_PointSize = vSize + 2.0;
       }`,
     fragmentShader: `
       varying vec3 vColor;
-      varying float vSize, vFade;
+      varying float vSize, vFade, vHole;
       void main() {
         float d = length(gl_PointCoord - 0.5) * (vSize + 2.0);
         float alpha = clamp(vSize * 0.5 - d + 0.5, 0.0, 1.0) * vFade;
         if (alpha < 0.05) discard;
-        gl_FragColor = vec4(vColor, alpha);
+        // Black holes: dark centre fading into an orange rim, within the normal dot size.
+        float rim = vHole > 0.5 ? smoothstep(vSize * 0.16, vSize * 0.28, d) : 1.0;
+        gl_FragColor = vec4(vColor * rim, alpha);
       }`
   });
   const cloud = new THREE.Points(geometry, material);
@@ -166,12 +209,15 @@
     ).multiplyScalar(dist);
     deepCamera.lookAt(0, 0, 0);
     material.uniforms.viewDist.value = dist;
-    material.uniforms.scale.value = RADIUS * height * dpr / t;
+    material.uniforms.scale.value = height * dpr / t;
   }
 
   function seed() {
     const points = world.points;
     points.length = 0;
+    world.count = value('count');
+    clearPops();
+    updateTally();
     world.w = is3d ? CUBE : width;
     world.h = is3d ? CUBE : height;
     world.d = is3d ? CUBE : 1;
@@ -188,6 +234,7 @@
       const n = is3d ? [flat * c, u, flat * s] : [c, s, 0];
       const t = is3d ? [-s, 0, c] : [-s, c, 0];
       points.push({
+        type: 0, mass: 1, timer: 0, mates: [],
         x: n[0] * r, y: n[1] * r, z: n[2] * r, near: 0, shade: 0,
         vx: t[0] * speed + n[0] * noise,
         vy: t[1] * speed + n[1] * noise,
@@ -207,7 +254,8 @@
 
   function separate() {
     const { points, w, h, d: depth } = world;
-    const size = RADIUS * 2;
+    let size = RADIUS * 2;
+    for (const p of points) size = Math.max(size, SIZES[p.type] * 2);
     const nx_ = Math.max(3, Math.floor(w / size)), ny_ = Math.max(3, Math.floor(h / size));
     const nz_ = is3d ? Math.floor(depth / size) : 1;
     const cell = (v, s, n) => Math.max(0, Math.min(n - 1, Math.floor((v / s + 0.5) * n)));
@@ -223,17 +271,20 @@
           const b = points[j];
           const dx = wrap(b.x - a.x, w), dy = wrap(b.y - a.y, h), dz = wrap(b.z - a.z, depth);
           const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 >= size * size) continue;
+          const touch = SIZES[a.type] + SIZES[b.type];
+          if (d2 >= touch * touch) continue;
           const d = Math.sqrt(d2);
           const nx = d ? dx / d : 1, ny = d ? dy / d : 0, nz = d ? dz / d : 0;
-          const push = (size - d) / 2;
-          a.x -= nx * push; a.y -= ny * push; a.z -= nz * push;
-          b.x += nx * push; b.y += ny * push; b.z += nz * push;
+          // The lighter dot moves more.
+          const sa = b.mass / (a.mass + b.mass), sb = 1 - sa;
+          const pa = (touch - d) * sa, pb = (touch - d) * sb;
+          a.x -= nx * pa; a.y -= ny * pa; a.z -= nz * pa;
+          b.x += nx * pb; b.y += ny * pb; b.z += nz * pb;
           const closing = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny + (b.vz - a.vz) * nz;
           if (closing < 0) {
-            const half = closing / 2;
-            a.vx += nx * half; a.vy += ny * half; a.vz += nz * half;
-            b.vx -= nx * half; b.vy -= ny * half; b.vz -= nz * half;
+            const ka = closing * sa, kb = closing * sb;
+            a.vx += nx * ka; a.vy += ny * ka; a.vz += nz * ka;
+            b.vx -= nx * kb; b.vy -= ny * kb; b.vz -= nz * kb;
           }
         }
       }
@@ -246,14 +297,151 @@
     }
   }
 
-  function animate() {
+  // Tally, messages and supernova flashes.
+  const pops = new Map();
+  function updateTally() {
+    const n = [0, 0, 0];
+    for (const p of world.points) n[p.type]++;
+    const score = Math.round(100 * n[1] * MATTER_PER_STAR / (world.count || 1));
+    const text = 'star score ' + score + '%\nblack holes ' + n[2];
+    $('tally').hidden = !isComplex;
+    if ($('tally').textContent !== text) $('tally').textContent = text;
+  }
+  function clearPops() {
+    pops.clear();
+    for (const el of canvas.parentNode.querySelectorAll('.pop, .nova')) el.remove();
+  }
+  function screenOf(p) {
+    v.set(p.x, p.y, p.z).project(is3d ? deepCamera : flatCamera);
+    return [(v.x + 1) / 2 * width, (1 - v.y) / 2 * height];
+  }
+  function place(className, x, y) {
+    const el = document.createElement('div');
+    el.className = className;
+    el.style.left = x + 'px';
+    el.style.top = y + 'px';
+    el.addEventListener('animationend', () => el.remove());
+    canvas.parentNode.appendChild(el);
+    return el;
+  }
+  // Messages are fixed to grid cells, so nearby events add up without moving.
+  function announce(p, name, sign) {
+    const [x, y] = screenOf(p);
+    const gx = Math.floor(x / CELL), gy = Math.floor(y / CELL);
+    const key = [name, sign, gx, gy].join();
+    const now = performance.now();
+    let pop = pops.get(key);
+    let n = 1;
+    if (pop) {
+      if (now - pop.time < (name === 'star' ? GROUP_MS : 3000)) n = pop.n + 1;
+      pop.el.remove();
+    }
+    const className = 'pop' + (sign < 0 ? ' loss' : name === 'black hole' ? ' hole' : '');
+    const el = place(className, (gx + 0.5) * CELL, (gy + 0.5) * CELL + (sign < 0 ? 16 : 0));
+    el.textContent = (sign < 0 ? '-' : '+') + n + ' ' + name + (n > 1 ? 's' : '');
+    pops.set(key, { el, n, time: now });
+  }
+
+  const distance = (a, b) => Math.hypot(
+    wrap(b.x - a.x, world.w), wrap(b.y - a.y, world.h), wrap(b.z - a.z, world.d));
+  const randomUnit = () =>
+    new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+
+  // A dying star bursts back into its three matter dots, keeping its momentum.
+  function supernova(star, born) {
+    place('nova', ...screenOf(star));
+    announce(star, 'star', -1);
+    const e1 = is3d ? randomUnit() : new THREE.Vector3(1, 0, 0);
+    const e2 = is3d ? randomUnit().cross(e1).normalize() : new THREE.Vector3(0, 1, 0);
+    const turn = Math.random() * Math.PI * 2;
+    for (let k = 0; k < MATTER_PER_STAR; k++) {
+      const angle = turn + k * Math.PI * 2 / MATTER_PER_STAR;
+      const d = e1.clone().multiplyScalar(Math.cos(angle)).addScaledVector(e2, Math.sin(angle));
+      born.push({
+        type: 0, mass: 1, timer: 0, mates: [], near: 0, halo: 0, shade: 0,
+        x: wrap(star.x + d.x * 6, world.w), y: wrap(star.y + d.y * 6, world.h),
+        z: wrap(star.z + d.z * 6, world.d),
+        vx: star.vx + d.x * 1.5, vy: star.vy + d.y * 1.5, vz: star.vz + d.z * 1.5
+      });
+    }
+  }
+
+  // Dots held tightly together for long enough fuse, keeping mass and momentum.
+  function coalesce(dt) {
+    const { points, w, h, d: depth } = world;
+    const gone = new Set(), born = [];
+    for (const a of points) {
+      if (gone.has(a)) continue;
+      if (a.type === 2) {
+        // A hungry black hole eats the nearest dot in range, or waits for one.
+        a.timer += dt;
+        if (a.timer < EAT_EVERY) continue;
+        let prey = null, best = EAT_RANGE;
+        for (const b of points) {
+          if (b.type === 2 || gone.has(b)) continue;
+          const d = distance(a, b);
+          if (d < best) { best = d; prey = b; }
+        }
+        if (prey) {
+          const mass = a.mass + prey.mass;
+          for (const k of ['vx', 'vy', 'vz']) a[k] = (a[k] * a.mass + prey[k] * prey.mass) / mass;
+          a.mass = mass + prey.mass;   // black holes count mass twice
+          a.timer = 0;
+          gone.add(prey);
+          if (prey.type === 1) announce(prey, 'star', -1);
+        }
+        continue;
+      }
+      if (a.type === 1) {
+        a.age += dt;
+        if (a.age >= a.life) {
+          gone.add(a);
+          supernova(a, born);
+          continue;
+        }
+      }
+      const need = a.type === 0 ? MATTER_PER_STAR : Math.max(2, Math.round(world.count * CORE_SHARE));
+      const extra = need - 1;
+      const mates = a.mates.filter(b => !gone.has(b) && b.type === a.type);
+      // Stars also need enough others around them, and no black hole nearby.
+      const ready = mates.length >= extra && (a.type === 0 ||
+        (a.halo - extra >= Math.round(world.count * (is3d ? HALO_SHARE_3D : HALO_SHARE)) &&
+          !points.some(b => b.type === 2 && distance(a, b) < HOLE_SPACING)));
+      a.timer = ready ? a.timer + dt : Math.max(0, a.timer - 2 * dt);
+      if (!ready || a.timer < HOLD[a.type]) continue;
+      const off = b => [wrap(b.x - a.x, w), wrap(b.y - a.y, h), wrap(b.z - a.z, depth)];
+      mates.sort((b, c) => distance(a, b) - distance(a, c));
+      let mass = a.mass, x = 0, y = 0, z = 0;
+      let vx = a.vx * mass, vy = a.vy * mass, vz = a.vz * mass;
+      for (const b of mates.slice(0, extra)) {
+        const [dx, dy, dz] = off(b);
+        x += dx * b.mass; y += dy * b.mass; z += dz * b.mass;
+        vx += b.vx * b.mass; vy += b.vy * b.mass; vz += b.vz * b.mass;
+        mass += b.mass;
+        gone.add(b);
+      }
+      Object.assign(a, {
+        type: a.type + 1, mass: a.type === 1 ? mass * 2 : mass, timer: 0, shade: 5,
+        age: 0, life: STAR_LIFE + Math.random() * STAR_EXTRA,
+        x: wrap(a.x + x / mass, w), y: wrap(a.y + y / mass, h), z: wrap(a.z + z / mass, depth),
+        vx: vx / mass, vy: vy / mass, vz: vz / mass
+      });
+      announce(a, a.type === 2 ? 'black hole' : 'star', 1);
+    }
+    if (gone.size) world.points = points.filter(p => !gone.has(p)).concat(born);
+    updateTally();
+  }
+
+  function animate(now) {
+    const dt = Math.max(0, Math.min((now - last) / 1000, 0.1));
+    last = now;
     const { points, w, h, d: depth } = world;
     const n = points.length;
     const gravity = value('gravity') * GRAVITY_SCALE * (is3d ? GRAVITY_3D : 1);
     const maxSpeed = value('speed'), gradient = value('gradient');
     const range2 = FULL_RANGE * FULL_RANGE;
 
-    for (const p of points) p.near = 0;
+    for (const p of points) { p.near = 0; p.halo = 0; p.mates.length = 0; }
     ax.fill(0); ay.fill(0); az.fill(0);
 
     // Pairwise gravity: each pair pulls both dots equally.
@@ -264,11 +452,16 @@
         const dx = wrap(b.x - a.x, w), dy = wrap(b.y - a.y, h), dz = wrap(b.z - a.z, depth);
         const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 < NEAR * NEAR) { a.near++; b.near++; }
+        if (a.type === 1 && b.type === 1 && d2 < (SURROUND * (is3d ? REACH_3D : REACH_2D)) ** 2) { a.halo++; b.halo++; }
+        if (isComplex && a.type === b.type && a.type < 2 && d2 < (TIGHT[a.type] * (a.type === 1 ? (is3d ? REACH_3D : REACH_2D) : 1)) ** 2) {
+          a.mates.push(b); b.mates.push(a);
+        }
         const r2 = d2 + SOFTENING * SOFTENING;
         const fade = r2 > range2 ? Math.pow(range2 / r2, gradient / 2) : 1;
         const force = gravity * fade / (r2 * Math.sqrt(r2));
-        ax[i] += dx * force; ay[i] += dy * force; az[i] += dz * force;
-        ax[j] -= dx * force; ay[j] -= dy * force; az[j] -= dz * force;
+        const fa = force * b.mass, fb = force * a.mass;
+        ax[i] += dx * fa; ay[i] += dy * fa; az[i] += dz * fa;
+        ax[j] -= dx * fb; ay[j] -= dy * fb; az[j] -= dz * fb;
       }
     }
 
@@ -278,8 +471,9 @@
       p.vy = (p.vy + ay[i]) * MOMENTUM;
       p.vz = (p.vz + az[i]) * MOMENTUM;
       const speed = Math.hypot(p.vx, p.vy, p.vz);
-      if (speed > maxSpeed) {
-        const k = maxSpeed / speed;
+      const cap = p.type === 2 ? maxSpeed / 2 : maxSpeed;   // black holes are slower
+      if (speed > cap) {
+        const k = cap / speed;
         p.vx *= k; p.vy *= k; p.vz *= k;
       }
       p.x = wrap(p.x + p.vx, w);
@@ -288,16 +482,23 @@
     }
 
     for (let pass = 0; pass < PASSES; pass++) separate();
+    if (isComplex) coalesce(dt);
 
-    for (let i = 0; i < n; i++) {
-      const p = points[i];
+    const shown = world.points;
+    for (let i = 0; i < shown.length; i++) {
+      const p = shown[i];
       p.shade += (Math.min(p.near, MANY) - p.shade) * 0.15;
-      const c = PALETTE[Math.round(p.shade * 4)];
+      // Simple: colour by neighbours. Complex: matter is grey, stars start at red.
+      const c = !isComplex ? PALETTE[Math.round(p.shade * 4)]
+        : p.type === 0 ? PALETTE[0]
+        : p.type === 1 ? PALETTE[Math.round(Math.max(p.shade, 5) * 4)]
+        : HOLE_RING;
+      dots.setXY(i, SIZES[p.type], p.type === 2 ? 1 : 0);
       positions.setXYZ(i, p.x, p.y, p.z);
       colors.setXYZ(i, c[0], c[1], c[2]);
     }
-    positions.needsUpdate = colors.needsUpdate = true;
-    geometry.setDrawRange(0, n);
+    positions.needsUpdate = colors.needsUpdate = dots.needsUpdate = true;
+    geometry.setDrawRange(0, shown.length);
     renderer.render(scene, is3d ? deepCamera : flatCamera);
     requestAnimationFrame(animate);
   }
@@ -329,17 +530,21 @@
 
   // Apply the current mode's view, reseeding only if the dot count has changed.
   function show() {
-    world = is3d ? worlds.deep : worlds.flat;
-    const stale = world.points.length !== value('count');
+    world = worlds[(is3d ? 'deep' : 'flat') + (isComplex ? 'Complex' : '')];
+    const stale = world.count !== value('count');
     if (stale) seed();
     else if (!is3d) { world.w = width; world.h = height; }
     box.visible = is3d;
     material.depthTest = is3d;
     material.uniforms.deep.value = is3d ? 1 : 0;
     if (is3d) placeCamera();
-    else material.uniforms.scale.value = RADIUS * 2 * dpr;
+    else material.uniforms.scale.value = 2 * dpr;
     $('mode2d').setAttribute('aria-pressed', !is3d);
     $('mode3d').setAttribute('aria-pressed', is3d);
+    $('simple').setAttribute('aria-pressed', !isComplex);
+    $('complex').setAttribute('aria-pressed', isComplex);
+    clearPops();
+    updateTally();
     canvas.title = is3d ? 'drag to orbit, scroll or pinch to zoom, click to disturb' : 'click to disturb';
   }
 
@@ -406,6 +611,9 @@
   $('reset').addEventListener('click', seed);
   for (const [id, deep] of [['mode2d', false], ['mode3d', true]]) {
     $(id).addEventListener('click', () => { is3d = deep; pointers.clear(); show(); });
+  }
+  for (const [id, on] of [['simple', false], ['complex', true]]) {
+    $(id).addEventListener('click', () => { isComplex = on; pointers.clear(); show(); });
   }
   window.addEventListener('resize', resize);
   resize();
