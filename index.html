@@ -112,7 +112,7 @@
   const RADIUS = 1.6, PASSES = 6, NEAR = 12, MOMENTUM = 1;
   const GRAVITY_3D = 5;       // Extra pull in 3D, where dots are more spread out.
   // Complex mode, indexed by state: 0 matter, 1 star, 2 black hole.
-  const SIZES = [RADIUS, RADIUS, 3.2];
+  const SIZES = [RADIUS, RADIUS, 2.7];
   const MATTER_PER_STAR = 3;
   const CORE_SHARE = 0.02;      // N1: stars that fuse, as a share of the starting dot count.
   const HALO_SHARE = 0.05;
@@ -138,7 +138,7 @@
   const GRAIN_SIZE = [0.58, 0.48, 0.42];  // Point size when a dot is drawn as 1, 2 or 3.
   const GRAIN_SPREAD = 1.5;             // Distance (px) of those points from the dot's centre.
   const LENSES = 6;                     // Most black holes that bend light at once.
-  const LENS_STRENGTH = 0.25;
+  const LENS_STRENGTH = 0.2;
   const LENS_DEPTH = 90;                // Only dots this close behind a black hole are bent.              // Einstein radius (px) = this x sqrt(mass).
   const SKY_STARS = 8000, SKY_RADIUS = 6000;
   const CUBE = 800;           // Side of the 3D wrapping cube.
@@ -269,6 +269,31 @@
   const sky = new THREE.Points(skyGeometry, material);
   sky.frustumCulled = false;
   scene.add(box, sky, cloud);
+
+  // Soft halo for blue-white and white stars, drawn additively over the dots.
+  const glowGeometry = new THREE.BufferGeometry();
+  const glowBuffer = size => new THREE.BufferAttribute(new Float32Array(MAX * size), size).setUsage(THREE.DynamicDrawUsage);
+  const glowPosition = glowBuffer(3), glowColor = glowBuffer(3), glowInfo = glowBuffer(2);
+  glowGeometry.setAttribute('position', glowPosition);
+  glowGeometry.setAttribute('color', glowColor);
+  glowGeometry.setAttribute('info', glowInfo);
+  glowGeometry.setAttribute('tone', randoms(MAX));
+  const glow = new THREE.Points(glowGeometry, new THREE.ShaderMaterial({
+    uniforms: material.uniforms,           // same camera and lensing as the dots
+    vertexShader: material.vertexShader,
+    vertexColors: true, transparent: true, depthTest: false, depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vFade;
+      void main() {
+        float fall = max(1.0 - 2.0 * length(gl_PointCoord - 0.5), 0.0);
+        gl_FragColor = vec4(vColor, fall * fall * vFade);
+      }`
+  }));
+  glow.frustumCulled = false;
+  glow.renderOrder = 1;
+  scene.add(glow);
 
   // Tell the shader where each black hole is on screen.
   const lensPoint = new THREE.Vector3();
@@ -607,7 +632,7 @@
     if (!paused) step(dt);
 
     const shown = world.points;
-    let used = 0;
+    let used = 0, glows = 0;
     for (let i = 0; i < shown.length; i++) {
       const p = shown[i];
       p.shade += (Math.min(p.near, MANY) - p.shade) * 0.15;
@@ -617,6 +642,17 @@
         : p.type === 0 ? (p.gen ? heavy[0].map((v, k) => v + (heavy[1][k] - v) * p.hue) : MATTER)
         : p.type === 1 ? PALETTE[Math.round(Math.max(p.shade, 5) * 4)]
         : HOLE_RING;
+      // Stars glow from blue (20 neighbours) up to white (75), brighter and wider.
+      const shine = isComplex && p.type === 1 ? Math.min(1, (p.shade - 20) / 55) : 0;
+      if (shine > 0) {
+        glowPosition.setXYZ(glows, p.x, p.y, p.z);
+        // Fewer starting dots give a stronger glow, more give a weaker one (1 at 500).
+        const boost = Math.min(2, Math.sqrt(500 / world.count));
+        const power = (0.2 + 0.7 * shine) * boost;
+        glowColor.setXYZ(glows, c[0] * power, c[1] * power, c[2] * power);
+        glowInfo.setXY(glows, SIZES[1] * (2.5 + 2.5 * shine) * Math.sqrt(boost), 0);
+        glows++;
+      }
       const hole = p.type === 2;
       const flag = hole ? 1 : isComplex && p.type === 0 ? -1 : 0;
       if (!p.grain) p.grain = makeGrain(hole);
@@ -631,6 +667,8 @@
       }
     }
     positions.needsUpdate = colors.needsUpdate = dots.needsUpdate = true;
+    glowPosition.needsUpdate = glowColor.needsUpdate = glowInfo.needsUpdate = true;
+    glowGeometry.setDrawRange(0, glows);
     geometry.setDrawRange(0, used);
     updateLens();
     renderer.render(scene, is3d ? deepCamera : flatCamera);
